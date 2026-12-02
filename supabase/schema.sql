@@ -143,6 +143,19 @@ create table snakeword_hints (
   primary key (round_id, player_id)
 );
 
+-- Server-only: point-in-time snapshot created when a player clicks "Invite help"
+-- so anyone joining through that invite link starts from the sender's board and hint.
+create table round_invites (
+  id uuid primary key default gen_random_uuid(),
+  room_id uuid not null references rooms(id) on delete cascade,
+  round_id uuid not null,
+  game_type text not null check (game_type in ('fivefold', 'snakeword')),
+  sender_player_id uuid not null references players(id) on delete cascade,
+  guesses jsonb not null default '[]',
+  hint jsonb,
+  created_at timestamptz not null default now()
+);
+
 -- Row Level Security: the server (service role key) bypasses RLS and does
 -- all writes. `rooms` and `rounds` have no anon policy at all, so the
 -- secret word is never readable by the browser. `players`, `round_state`
@@ -157,6 +170,7 @@ alter table snakeword_puzzles enable row level security;
 alter table snakeword_state enable row level security;
 alter table snakeword_found_words enable row level security;
 alter table snakeword_hints enable row level security;
+alter table round_invites enable row level security;
 
 create policy "players are readable" on players for select using (true);
 create policy "round_state is readable" on round_state for select using (true);
@@ -170,3 +184,6 @@ alter publication supabase_realtime add table round_state;
 alter publication supabase_realtime add table guesses;
 alter publication supabase_realtime add table snakeword_state;
 alter publication supabase_realtime add table snakeword_found_words;
+
+-- Ensure DELETE events include room_id so room-filtered realtime subscriptions receive undo removals.
+alter table snakeword_found_words replica identity full;

@@ -46,6 +46,7 @@ export function saveSnakewordLevel(level: number) {
 export type DailyGame = "fivefold" | "snakeword";
 
 const DAILY_STREAK_KEY_PREFIX = "wordly:dailyStreak:";
+const DAILY_UPDATED_EVENT = "wyrdly:daily-updated";
 
 export interface DailyStreakState {
   lastPlayedDate: string | null;
@@ -61,14 +62,34 @@ const EMPTY_STREAK: DailyStreakState = {
   maxStreak: 0,
 };
 
-export function loadDailyStreak(game: DailyGame): DailyStreakState {
+export function readDailyStreakRaw(game: DailyGame): string | null {
   try {
-    const raw = localStorage.getItem(DAILY_STREAK_KEY_PREFIX + game);
-    if (!raw) return EMPTY_STREAK;
+    return localStorage.getItem(DAILY_STREAK_KEY_PREFIX + game);
+  } catch {
+    return null;
+  }
+}
+
+export function parseDailyStreak(raw: string | null): DailyStreakState {
+  if (!raw) return EMPTY_STREAK;
+  try {
     return { ...EMPTY_STREAK, ...(JSON.parse(raw) as Partial<DailyStreakState>) };
   } catch {
     return EMPTY_STREAK;
   }
+}
+
+export function subscribeDailyStreak(onChange: () => void): () => void {
+  window.addEventListener("storage", onChange);
+  window.addEventListener(DAILY_UPDATED_EVENT, onChange);
+  return () => {
+    window.removeEventListener("storage", onChange);
+    window.removeEventListener(DAILY_UPDATED_EVENT, onChange);
+  };
+}
+
+export function loadDailyStreak(game: DailyGame): DailyStreakState {
+  return parseDailyStreak(readDailyStreakRaw(game));
 }
 
 export function hasPlayedDailyOn(game: DailyGame, dateKey: string): boolean {
@@ -98,6 +119,7 @@ export function recordDailyResult(game: DailyGame, dateKey: string, won: boolean
 
   try {
     localStorage.setItem(DAILY_STREAK_KEY_PREFIX + game, JSON.stringify(next));
+    window.dispatchEvent(new Event(DAILY_UPDATED_EVENT));
   } catch {
     // ignore
   }

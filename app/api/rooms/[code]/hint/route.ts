@@ -17,11 +17,11 @@ export async function POST(
 
   const { data: room, error: roomError } = await supabase
     .from("rooms")
-    .select("id")
+    .select("id, game_type")
     .eq("code", code.toUpperCase())
     .single();
 
-  if (roomError || !room) {
+  if (roomError || !room || room.game_type !== "fivefold") {
     return NextResponse.json({ error: "Room not found" }, { status: 404 });
   }
 

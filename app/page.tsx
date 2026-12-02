@@ -1,23 +1,26 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useMemo, useState, useSyncExternalStore, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   savePlayer,
   loadSnakewordLevel,
-  loadDailyStreak,
-  hasPlayedDailyOn,
-  type DailyStreakState,
+  readDailyStreakRaw,
+  parseDailyStreak,
+  subscribeDailyStreak,
 } from "@/lib/storage";
 import { getTodayDateKey } from "@/lib/daily";
 import { postJson } from "@/lib/postJson";
 
 type GameType = "fivefold" | "snakeword";
+type PendingAction = "solo" | "daily" | "create" | "join";
 
 const GAMES: { id: GameType; title: string; description: string }[] = [
   { id: "fivefold", title: "Fivefold", description: "Guess the hidden word before anyone else." },
   { id: "snakeword", title: "Snakeword", description: "Trace adjacent tiles to find every hidden word." },
 ];
+
+const noopSubscribe = () => () => {};
 
 export default function Home() {
   const router = useRouter();
@@ -28,38 +31,54 @@ export default function Home() {
   const [joinName, setJoinName] = useState("");
   const [joinCode, setJoinCode] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState<"solo" | "daily" | "create" | "join" | null>(null);
-  const [dailyStreak, setDailyStreak] = useState<DailyStreakState | null>(null);
-  const [playedToday, setPlayedToday] = useState(false);
+  const [pending, setPending] = useState<PendingAction | null>(null);
+  const [isNavigating, startTransition] = useTransition();
 
-  useEffect(() => {
-    if (!game) return;
-    setDailyStreak(loadDailyStreak(game));
-    setPlayedToday(hasPlayedDailyOn(game, getTodayDateKey()));
-  }, [game]);
+  const dailySnapshot = useSyncExternalStore(
+    game ? subscribeDailyStreak : noopSubscribe,
+    () => (game ? `${getTodayDateKey()}|${readDailyStreakRaw(game) ?? ""}` : null),
+    () => null,
+  );
+  const { dailyStreak, playedToday } = useMemo(() => {
+    if (!dailySnapshot) return { dailyStreak: null, playedToday: false };
+    const sep = dailySnapshot.indexOf("|");
+    const today = dailySnapshot.slice(0, sep);
+    const raw = dailySnapshot.slice(sep + 1);
+    const parsed = parseDailyStreak(raw || null);
+    return { dailyStreak: parsed, playedToday: parsed.lastPlayedDate === today };
+  }, [dailySnapshot]);
+  const isBusy = pending !== null || isNavigating;
 
-  async function handleDaily() {
-    if (!game) return;
-    setPending("daily");
+  async function runAction(action: PendingAction, fn: () => Promise<string>) {
+    setPending(action);
     setError(null);
     try {
+      const targetUrl = await fn();
+      startTransition(() => {
+        router.push(targetUrl);
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong");
+    } finally {
+      setPending(null);
+    }
+  }
+
+  function handleDaily() {
+    if (!game) return;
+    void runAction("daily", async () => {
       const data = await postJson<{
         room: { code: string };
         player: { id: string; name: string };
       }>("/api/rooms", { name: "Player", gameType: game, daily: true });
       savePlayer(data.room.code, { playerId: data.player.id, name: data.player.name });
-      router.push(`/room/${data.room.code}?solo=1&daily=1`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
-      setPending(null);
-    }
+      return `/room/${data.room.code}?solo=1&daily=1`;
+    });
   }
 
-  async function handleSolo() {
+  function handleSolo() {
     if (!game) return;
-    setPending("solo");
-    setError(null);
-    try {
+    void runAction("solo", async () => {
       const data = await postJson<{
         room: { code: string };
         player: { id: string; name: string };
@@ -69,36 +88,28 @@ export default function Home() {
         level: game === "snakeword" ? loadSnakewordLevel() : undefined,
       });
       savePlayer(data.room.code, { playerId: data.player.id, name: data.player.name });
-      router.push(`/room/${data.room.code}?solo=1`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
-      setPending(null);
-    }
+      return `/room/${data.room.code}?solo=1`;
+    });
   }
 
-  async function handleCreate(e: React.FormEvent) {
+  function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     if (!game) return;
     if (!createName.trim()) {
       setError("Enter your name first");
       return;
     }
-    setPending("create");
-    setError(null);
-    try {
+    void runAction("create", async () => {
       const data = await postJson<{
         room: { code: string };
         player: { id: string; name: string };
       }>("/api/rooms", { name: createName.trim(), gameType: game });
       savePlayer(data.room.code, { playerId: data.player.id, name: data.player.name });
-      router.push(`/room/${data.room.code}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
-      setPending(null);
-    }
+      return `/room/${data.room.code}`;
+    });
   }
 
-  async function handleJoin(e: React.FormEvent) {
+  function handleJoin(e: React.FormEvent) {
     e.preventDefault();
     if (!joinName.trim()) {
       setError("Enter your name first");
@@ -108,20 +119,15 @@ export default function Home() {
       setError("Enter the game key");
       return;
     }
-    setPending("join");
-    setError(null);
     const code = joinCode.trim().toUpperCase();
-    try {
+    void runAction("join", async () => {
       const data = await postJson<{ player: { id: string; name: string } }>(
         `/api/rooms/${code}/join`,
         { name: joinName.trim() },
       );
       savePlayer(code, { playerId: data.player.id, name: data.player.name });
-      router.push(`/room/${code}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
-      setPending(null);
-    }
+      return `/room/${code}`;
+    });
   }
 
   if (!game) {
@@ -176,7 +182,7 @@ export default function Home() {
         <button
           type="button"
           onClick={handleDaily}
-          disabled={pending !== null || playedToday}
+          disabled={isBusy || playedToday}
           className="w-full rounded-lg border border-foreground/10 p-5 text-left transition-colors hover:border-foreground/30 disabled:opacity-60"
         >
           <div className="flex items-center justify-between">
@@ -191,7 +197,9 @@ export default function Home() {
             {pending === "daily"
               ? "Starting…"
               : playedToday
-                ? `Today's ${game === "snakeword" ? "board" : "word"} is solved. Come back tomorrow.`
+                ? dailyStreak?.lastResultWon
+                  ? `Today's ${game === "snakeword" ? "board" : "word"} is solved. Come back tomorrow.`
+                  : "You already played today's challenge. Come back tomorrow."
                 : "Same puzzle for everyone today. Keep your streak alive."}
           </p>
         </button>
@@ -200,7 +208,7 @@ export default function Home() {
           <button
             type="button"
             onClick={handleSolo}
-            disabled={pending !== null}
+            disabled={isBusy}
             className="flex-1 rounded-md py-2 text-sm font-medium text-foreground/60 transition-colors hover:text-foreground disabled:opacity-50"
           >
             {pending === "solo" ? "Starting…" : "Single player"}
@@ -236,7 +244,7 @@ export default function Home() {
               />
               <button
                 type="submit"
-                disabled={pending !== null}
+                disabled={isBusy}
                 className="w-full rounded-md bg-foreground px-4 py-2 font-medium text-background transition-opacity disabled:opacity-50"
               >
                 {pending === "create" ? "Creating…" : "Create game"}
@@ -266,7 +274,7 @@ export default function Home() {
               />
               <button
                 type="submit"
-                disabled={pending !== null}
+                disabled={isBusy}
                 className="w-full rounded-md border border-foreground/20 px-4 py-2 font-medium text-foreground transition-opacity disabled:opacity-50"
               >
                 {pending === "join" ? "Joining…" : "Join game"}

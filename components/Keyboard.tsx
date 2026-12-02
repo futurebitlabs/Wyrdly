@@ -21,6 +21,8 @@ export function Keyboard({ letterStatuses, onKey, disabled }: KeyboardProps) {
         <div key={i} className="flex justify-center gap-1">
           {i === 2 && (
             <button
+              type="button"
+              onPointerDown={(e) => e.preventDefault()}
               onClick={() => onKey("Enter")}
               disabled={disabled}
               className="h-14 flex-[1.6] rounded bg-foreground/10 text-xs font-semibold uppercase text-foreground active:bg-foreground/20 disabled:opacity-50"
@@ -30,7 +32,9 @@ export function Keyboard({ letterStatuses, onKey, disabled }: KeyboardProps) {
           )}
           {row.split("").map((letter) => (
             <button
+              type="button"
               key={letter}
+              onPointerDown={(e) => e.preventDefault()}
               onClick={() => onKey(letter)}
               disabled={disabled}
               className={`h-14 flex-1 rounded text-base font-semibold uppercase active:brightness-110 disabled:opacity-50 ${
@@ -44,6 +48,8 @@ export function Keyboard({ letterStatuses, onKey, disabled }: KeyboardProps) {
           ))}
           {i === 2 && (
             <button
+              type="button"
+              onPointerDown={(e) => e.preventDefault()}
               onClick={() => onKey("Backspace")}
               disabled={disabled}
               className="h-14 flex-[1.6] rounded bg-foreground/10 text-base text-foreground active:bg-foreground/20 disabled:opacity-50"

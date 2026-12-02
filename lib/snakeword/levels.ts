@@ -33,7 +33,8 @@ export const SNAKEWORD_LEVELS: readonly SnakewordLevel[] = BASE_LEVELS.map((leve
 });
 
 export function getSnakewordLevel(levelNumber: number): SnakewordLevel {
-  const index = Math.min(Math.max(levelNumber, 1), SNAKEWORD_LEVELS.length) - 1;
+  const normalized = Number.isFinite(levelNumber) ? Math.floor(levelNumber) : 1;
+  const index = Math.min(Math.max(normalized, 1), SNAKEWORD_LEVELS.length) - 1;
   return SNAKEWORD_LEVELS[index];
 }
 

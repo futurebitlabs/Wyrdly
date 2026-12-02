@@ -11,6 +11,7 @@ import { GameBoard } from "./GameBoard";
 import { Keyboard } from "./Keyboard";
 import { Leaderboard } from "./Leaderboard";
 import { HomeButton } from "./HomeButton";
+import { InviteHelpButton, PlayerNameControl } from "./RoomActions";
 import { WordMeanings } from "./WordMeanings";
 
 type Status = "loading" | "needs-name" | "ready" | "not-found" | "error";
@@ -79,10 +80,12 @@ export function RoomClient({
   code,
   solo = false,
   daily = false,
+  inviteId,
 }: {
   code: string;
   solo?: boolean;
   daily?: boolean;
+  inviteId?: string;
 }) {
   const [status, setStatus] = useState<Status>("loading");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -98,10 +101,28 @@ export function RoomClient({
   const [startingRound, setStartingRound] = useState(false);
   const [hint, setHint] = useState<{ position: number; letter: string } | null>(null);
   const [hintPending, setHintPending] = useState(false);
+  const guessPendingRef = useRef(false);
+  const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showBanner = useCallback((message: string) => {
+    setBanner(message);
+    if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+    bannerTimerRef.current = setTimeout(() => setBanner(null), 2000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+    };
+  }, []);
 
   const joinRoom = useCallback(
-    (payload: { name?: string; playerId?: string }) =>
-      postJson<{ room: RoomInfo; player: PlayerInfo }>(`/api/rooms/${code}/join`, payload),
+    (payload: { name?: string; playerId?: string; inviteId?: string }) =>
+      postJson<{
+        room: RoomInfo;
+        player: PlayerInfo;
+        hint?: { position: number; letter: string } | null;
+      }>(`/api/rooms/${code}/join`, payload),
     [code],
   );
 
@@ -115,10 +136,13 @@ export function RoomClient({
         return;
       }
       try {
-        const data = await joinRoom({ playerId: stored.playerId });
+        const data = await joinRoom({ playerId: stored.playerId, inviteId });
         if (cancelled) return;
         setRoom(data.room);
         setPlayer(data.player);
+        if (data.hint && "position" in data.hint) {
+          setHint(data.hint);
+        }
         setStatus("ready");
       } catch {
         if (cancelled) return;
@@ -130,16 +154,19 @@ export function RoomClient({
     return () => {
       cancelled = true;
     };
-  }, [code, joinRoom]);
+  }, [code, inviteId, joinRoom]);
 
   async function handleNameSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!nameInput.trim()) return;
     try {
-      const data = await joinRoom({ name: nameInput.trim() });
+      const data = await joinRoom({ name: nameInput.trim(), inviteId });
       savePlayer(code, { playerId: data.player.id, name: data.player.name });
       setRoom(data.room);
       setPlayer(data.player);
+      if (data.hint && "position" in data.hint) {
+        setHint(data.hint);
+      }
       setStatus("ready");
     } catch (err) {
       setStatus("not-found");
@@ -193,6 +220,15 @@ export function RoomClient({
       )
       .on(
         "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "players", filter: `room_id=eq.${room.id}` },
+        (payload) => {
+          const row = toPlayerInfo(payload.new as PlayerRow);
+          setPlayers((prev) => prev.map((p) => (p.id === row.id ? row : p)));
+          setPlayer((prev) => (prev && prev.id === row.id ? row : prev));
+        },
+      )
+      .on(
+        "postgres_changes",
         { event: "INSERT", schema: "public", table: "guesses", filter: `room_id=eq.${room.id}` },
         (payload) => {
           const row = toGuessRow(payload.new as GuessDbRow);
@@ -230,9 +266,12 @@ export function RoomClient({
 
   const [guessRoundId, setGuessRoundId] = useState<string | undefined>(currentRound?.roundId);
   if (currentRound?.roundId !== guessRoundId) {
+    const hadPreviousRound = guessRoundId !== undefined;
     setGuessRoundId(currentRound?.roundId);
-    setCurrentGuess("");
-    setHint(null);
+    if (hadPreviousRound) {
+      setCurrentGuess("");
+      setHint(null);
+    }
   }
 
   const myGuesses = useMemo(
@@ -311,20 +350,19 @@ export function RoomClient({
       );
       setHint(data.hint);
     } catch (err) {
-      setBanner(err instanceof Error ? err.message : "Could not get hint");
-      setTimeout(() => setBanner(null), 2000);
+      showBanner(err instanceof Error ? err.message : "Could not get hint");
     } finally {
       setHintPending(false);
     }
-  }, [player, code, isGameOver, hint, hintPending]);
+  }, [player, code, isGameOver, hint, hintPending, showBanner]);
 
   const submitGuess = useCallback(async () => {
-    if (!room || !player || !currentRound || isGameOver) return;
+    if (!room || !player || !currentRound || isGameOver || guessPendingRef.current) return;
     if (currentGuess.length !== room.wordLength) {
-      setBanner(`Guess must be ${room.wordLength} letters`);
-      setTimeout(() => setBanner(null), 2000);
+      showBanner(`Guess must be ${room.wordLength} letters`);
       return;
     }
+    guessPendingRef.current = true;
     try {
       const data = await postJson<{ guess: GuessRow }>(`/api/rooms/${code}/guess`, {
         playerId: player.id,
@@ -335,10 +373,11 @@ export function RoomClient({
       );
       setCurrentGuess("");
     } catch (err) {
-      setBanner(err instanceof Error ? err.message : "Could not submit guess");
-      setTimeout(() => setBanner(null), 2000);
+      showBanner(err instanceof Error ? err.message : "Could not submit guess");
+    } finally {
+      guessPendingRef.current = false;
     }
-  }, [room, player, code, currentGuess, currentRound, isGameOver]);
+  }, [room, player, code, currentGuess, currentRound, isGameOver, showBanner]);
 
   const handleKey = useCallback(
     (key: string) => {
@@ -358,6 +397,15 @@ export function RoomClient({
     if (status !== "ready") return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLButtonElement ||
+        e.target instanceof HTMLAnchorElement
+      ) {
+        return;
+      }
+      if (e.key === "Enter") e.preventDefault();
       handleKey(e.key);
     }
     window.addEventListener("keydown", onKeyDown);
@@ -370,8 +418,7 @@ export function RoomClient({
     try {
       await postJson(`/api/rooms/${code}/rounds`, { playerId: player.id });
     } catch (err) {
-      setBanner(err instanceof Error ? err.message : "Could not start new round");
-      setTimeout(() => setBanner(null), 2000);
+      showBanner(err instanceof Error ? err.message : "Could not start new round");
     } finally {
       setStartingRound(false);
     }
@@ -423,8 +470,17 @@ export function RoomClient({
         </div>
       )}
 
-      <div className="flex w-full justify-start">
+      <div className="flex w-full items-center justify-between gap-3">
         <HomeButton />
+        <PlayerNameControl
+          code={room.code}
+          player={player}
+          onRenamed={(updated) => {
+            setPlayer(updated);
+            setPlayers((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+          }}
+          onError={showBanner}
+        />
       </div>
 
       <div className="text-center">
@@ -498,21 +554,31 @@ export function RoomClient({
             isGameOver={isGameOver}
           />
 
-          {!isGameOver &&
-            (hint ? (
-              <p className="text-sm text-foreground/70">
-                Hint: letter {hint.position + 1} is{" "}
-                <span className="font-semibold uppercase">{hint.letter}</span>
-              </p>
-            ) : (
-              <button
-                onClick={getHint}
-                disabled={hintPending}
-                className="rounded-full border border-foreground/20 px-4 py-1.5 text-sm font-medium text-foreground disabled:opacity-50"
-              >
-                {hintPending ? "Getting hint…" : "Get a hint"}
-              </button>
-            ))}
+          {!isGameOver && (
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {hint ? (
+                <p className="text-sm text-foreground/70">
+                  Hint: letter {hint.position + 1} is{" "}
+                  <span className="font-semibold uppercase">{hint.letter}</span>
+                </p>
+              ) : (
+                <button
+                  onClick={getHint}
+                  disabled={hintPending}
+                  className="rounded-full border border-foreground/20 px-4 py-1.5 text-sm font-medium text-foreground disabled:opacity-50"
+                >
+                  {hintPending ? "Getting hint…" : "Get a hint"}
+                </button>
+              )}
+              {!daily && (
+                <InviteHelpButton
+                  code={room.code}
+                  playerId={player.id}
+                  onBanner={showBanner}
+                />
+              )}
+            </div>
+          )}
 
           <Keyboard letterStatuses={letterStatuses} onKey={handleKey} disabled={isGameOver} />
         </div>

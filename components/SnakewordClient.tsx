@@ -22,6 +22,7 @@ import type { SnakewordCell } from "@/lib/snakeword/generate";
 import { SnakewordBoard } from "./SnakewordBoard";
 import { SnakewordLeaderboard } from "./SnakewordLeaderboard";
 import { HomeButton } from "./HomeButton";
+import { InviteHelpButton, PlayerNameControl } from "./RoomActions";
 import { WordMeanings } from "./WordMeanings";
 
 type Status = "loading" | "needs-name" | "ready" | "not-found";
@@ -103,10 +104,12 @@ export function SnakewordClient({
   code,
   solo = false,
   daily = false,
+  inviteId,
 }: {
   code: string;
   solo?: boolean;
   daily?: boolean;
+  inviteId?: string;
 }) {
   const [status, setStatus] = useState<Status>("loading");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -121,10 +124,27 @@ export function SnakewordClient({
   const [startingRound, setStartingRound] = useState(false);
   const [hint, setHint] = useState<[number, number] | null>(null);
   const [hintPending, setHintPending] = useState(false);
+  const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showBanner = useCallback((message: string, duration = 2000) => {
+    setBanner(message);
+    if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+    bannerTimerRef.current = setTimeout(() => setBanner(null), duration);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+    };
+  }, []);
 
   const joinRoom = useCallback(
-    (payload: { name?: string; playerId?: string }) =>
-      postJson<{ room: RoomInfo; player: PlayerInfo }>(
+    (payload: { name?: string; playerId?: string; inviteId?: string }) =>
+      postJson<{
+        room: RoomInfo;
+        player: PlayerInfo;
+        hint?: { row: number; col: number } | null;
+      }>(
         `/api/rooms/${code}/join`,
         payload,
       ),
@@ -141,10 +161,13 @@ export function SnakewordClient({
         return;
       }
       try {
-        const data = await joinRoom({ playerId: stored.playerId });
+        const data = await joinRoom({ playerId: stored.playerId, inviteId });
         if (cancelled) return;
         setRoom(data.room);
         setPlayer(data.player);
+        if (data.hint && typeof data.hint.row === "number" && typeof data.hint.col === "number") {
+          setHint([data.hint.row, data.hint.col]);
+        }
         setStatus("ready");
       } catch {
         if (cancelled) return;
@@ -156,16 +179,19 @@ export function SnakewordClient({
     return () => {
       cancelled = true;
     };
-  }, [code, joinRoom]);
+  }, [code, inviteId, joinRoom]);
 
   async function handleNameSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!nameInput.trim()) return;
     try {
-      const data = await joinRoom({ name: nameInput.trim() });
+      const data = await joinRoom({ name: nameInput.trim(), inviteId });
       savePlayer(code, { playerId: data.player.id, name: data.player.name });
       setRoom(data.room);
       setPlayer(data.player);
+      if (data.hint && typeof data.hint.row === "number" && typeof data.hint.col === "number") {
+        setHint([data.hint.row, data.hint.col]);
+      }
       setStatus("ready");
     } catch (err) {
       setStatus("not-found");
@@ -218,6 +244,20 @@ export function SnakewordClient({
           setPlayers((prev) =>
             prev.some((p) => p.id === row.id) ? prev : [...prev, row],
           );
+        },
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "players",
+          filter: `room_id=eq.${room.id}`,
+        },
+        (payload) => {
+          const row = toPlayerInfo(payload.new as PlayerRow);
+          setPlayers((prev) => prev.map((p) => (p.id === row.id ? row : p)));
+          setPlayer((prev) => (prev && prev.id === row.id ? row : prev));
         },
       )
       .on(
@@ -300,8 +340,11 @@ export function SnakewordClient({
     currentRound?.roundId,
   );
   if (currentRound?.roundId !== hintRoundId) {
+    const hadPreviousRound = hintRoundId !== undefined;
     setHintRoundId(currentRound?.roundId);
-    setHint(null);
+    if (hadPreviousRound) {
+      setHint(null);
+    }
   }
 
   const currentFound = useMemo(
@@ -381,11 +424,10 @@ export function SnakewordClient({
           path,
         });
       } catch (err) {
-        setBanner(err instanceof Error ? err.message : "Not a hidden word");
-        setTimeout(() => setBanner(null), 1500);
+        showBanner(err instanceof Error ? err.message : "Not a hidden word", 1500);
       }
     },
-    [player, currentRound, code, isGameOver],
+    [player, currentRound, code, isGameOver, showBanner],
   );
 
   const getHint = useCallback(async () => {
@@ -398,12 +440,11 @@ export function SnakewordClient({
       );
       setHint([data.hint.row, data.hint.col]);
     } catch (err) {
-      setBanner(err instanceof Error ? err.message : "Could not get hint");
-      setTimeout(() => setBanner(null), 2000);
+      showBanner(err instanceof Error ? err.message : "Could not get hint");
     } finally {
       setHintPending(false);
     }
-  }, [player, code, isGameOver, hint, hintPending]);
+  }, [player, code, isGameOver, hint, hintPending, showBanner]);
 
   const myFoundCount = useMemo(
     () => currentFound.filter((f) => f.playerId === player?.id).length,
@@ -432,12 +473,11 @@ export function SnakewordClient({
         return prev.filter((_, i) => i !== realIdx);
       });
     } catch (err) {
-      setBanner(err instanceof Error ? err.message : "Could not undo");
-      setTimeout(() => setBanner(null), 2000);
+      showBanner(err instanceof Error ? err.message : "Could not undo");
     } finally {
       setUndoing(false);
     }
-  }, [player, code, isGameOver, myFoundCount, undoing]);
+  }, [player, code, isGameOver, myFoundCount, undoing, showBanner]);
 
   async function handlePlayAgain() {
     if (!player) return;
@@ -452,10 +492,9 @@ export function SnakewordClient({
       });
       if (isSolo && nextLevel) saveSnakewordLevel(nextLevel);
     } catch (err) {
-      setBanner(
+      showBanner(
         err instanceof Error ? err.message : "Could not start new round",
       );
-      setTimeout(() => setBanner(null), 2000);
     } finally {
       setStartingRound(false);
     }
@@ -521,11 +560,22 @@ export function SnakewordClient({
             )}
           </div>
         </div>
-        {isSolo && !daily && (
-          <p className="max-w-[45%] text-right text-[11px] leading-tight text-foreground/40">
-            Share this key to invite others
-          </p>
-        )}
+        <div className="flex flex-col items-end gap-1">
+          <PlayerNameControl
+            code={room.code}
+            player={player}
+            onRenamed={(updated) => {
+              setPlayer(updated);
+              setPlayers((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+            }}
+            onError={(msg) => showBanner(msg)}
+          />
+          {isSolo && !daily && (
+            <p className="text-right text-[11px] leading-tight text-foreground/40">
+              Share this key to invite others
+            </p>
+          )}
+        </div>
       </div>
 
       <div className="mt-6 flex flex-1 flex-col items-center gap-8 md:flex-row md:items-start md:justify-center">
@@ -549,7 +599,7 @@ export function SnakewordClient({
           />
 
           {!isGameOver && !allWordsFound && (
-            <div className="flex justify-center gap-2">
+            <div className="flex flex-wrap justify-center gap-2">
               <button
                 onClick={handleUndo}
                 disabled={myFoundCount === 0 || undoing}
@@ -568,6 +618,13 @@ export function SnakewordClient({
                     ? "Hint used"
                     : "Get a hint"}
               </button>
+              {!daily && (
+                <InviteHelpButton
+                  code={room.code}
+                  playerId={player.id}
+                  onBanner={(msg) => showBanner(msg)}
+                />
+              )}
             </div>
           )}
         </div>

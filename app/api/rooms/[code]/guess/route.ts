@@ -29,11 +29,11 @@ export async function POST(
 
   const { data: room, error: roomError } = await supabase
     .from("rooms")
-    .select("id, word_length, max_guesses")
+    .select("id, game_type, word_length, max_guesses")
     .eq("code", code.toUpperCase())
     .single();
 
-  if (roomError || !room) {
+  if (roomError || !room || room.game_type !== "fivefold") {
     return NextResponse.json({ error: "Room not found" }, { status: 404 });
   }
 
@@ -121,6 +121,9 @@ export async function POST(
     .single();
 
   if (insertError || !inserted) {
+    if (insertError?.code === "23505") {
+      return NextResponse.json({ error: "Guess already submitted" }, { status: 409 });
+    }
     console.error("Failed to insert guess", insertError);
     return NextResponse.json({ error: "Could not submit guess" }, { status: 500 });
   }
@@ -143,32 +146,19 @@ export async function POST(
 
     roundFinished = Boolean(claimed);
   } else if (attemptNumber >= room.max_guesses) {
-    const [{ data: roomPlayers }, { data: roundGuesses }] = await Promise.all([
-      supabase.from("players").select("id").eq("room_id", room.id),
-      supabase.from("guesses").select("player_id").eq("round_id", roundId),
-    ]);
-
-    const attemptCounts = new Map<string, number>();
-    for (const g of roundGuesses ?? []) {
-      attemptCounts.set(g.player_id, (attemptCounts.get(g.player_id) ?? 0) + 1);
-    }
-    const everyoneExhausted = (roomPlayers ?? []).every(
-      (p) => (attemptCounts.get(p.id) ?? 0) >= room.max_guesses,
-    );
-
-    if (everyoneExhausted) {
-      await supabase
-        .from("round_state")
-        .update({
-          status: "finished",
-          winner_player_id: null,
-          word: round.word,
-          finished_at: new Date().toISOString(),
-        })
-        .eq("round_id", roundId)
-        .eq("status", "active");
-      roundFinished = true;
-    }
+    const { data: claimed } = await supabase
+      .from("round_state")
+      .update({
+        status: "finished",
+        winner_player_id: null,
+        word: round.word,
+        finished_at: new Date().toISOString(),
+      })
+      .eq("round_id", roundId)
+      .eq("status", "active")
+      .select("round_id")
+      .maybeSingle();
+    roundFinished = Boolean(claimed);
   }
 
   return NextResponse.json({

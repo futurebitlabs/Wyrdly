@@ -50,14 +50,25 @@ export async function POST(
 
   const roundId = activeState.round_id as string;
 
-  const { data: puzzle, error: puzzleError } = await supabase
-    .from("snakeword_puzzles")
-    .select("grid_size, cells, words")
-    .eq("id", roundId)
-    .single();
+  const [{ data: puzzle, error: puzzleError }, { data: existingFound, error: existingFoundError }] =
+    await Promise.all([
+      supabase
+        .from("snakeword_puzzles")
+        .select("grid_size, cells, words")
+        .eq("id", roundId)
+        .single(),
+      supabase
+        .from("snakeword_found_words")
+        .select("word, path")
+        .eq("round_id", roundId),
+    ]);
 
   if (puzzleError || !puzzle) {
     return NextResponse.json({ error: "Round not found" }, { status: 404 });
+  }
+  if (existingFoundError) {
+    console.error("Failed to check found words", existingFoundError);
+    return NextResponse.json({ error: "Could not submit word" }, { status: 500 });
   }
 
   const cells = puzzle.cells as SnakewordCell[][];
@@ -73,6 +84,21 @@ export async function POST(
 
   if (!targetWords.includes(traced)) {
     return NextResponse.json({ error: "Not one of the hidden words" }, { status: 400 });
+  }
+
+  const lockedCells = new Set<string>();
+  for (const row of existingFound ?? []) {
+    if (row.word === traced) {
+      return NextResponse.json({ error: "Already found" }, { status: 409 });
+    }
+    for (const [r, c] of (row.path ?? []) as [number, number][]) {
+      lockedCells.add(`${r},${c}`);
+    }
+  }
+  for (const [r, c] of path as [number, number][]) {
+    if (lockedCells.has(`${r},${c}`)) {
+      return NextResponse.json({ error: "Tiles already used" }, { status: 409 });
+    }
   }
 
   const { error: insertError } = await supabase.from("snakeword_found_words").insert({
