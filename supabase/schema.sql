@@ -7,6 +7,7 @@
 
 create extension if not exists pgcrypto;
 
+drop table if exists round_invites cascade;
 drop table if exists snakeword_found_words cascade;
 drop table if exists snakeword_hints cascade;
 drop table if exists snakeword_state cascade;

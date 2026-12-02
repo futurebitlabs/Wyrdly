@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { postJson } from "@/lib/postJson";
 import { savePlayer } from "@/lib/storage";
 import type { PlayerInfo } from "@/lib/types";
@@ -92,6 +92,48 @@ export function PlayerNameControl({
   );
 }
 
+// Clipboard writes can be denied even in a secure context (iframe permissions
+// policy, browser settings) and are unavailable over plain-http LAN access on
+// mobile. Try the async API first, then the legacy selection-based path, and
+// let the caller show the raw link when both are blocked.
+const CLIPBOARD_TIMEOUT_MS = 1500;
+
+async function copyToClipboard(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      // Some browsers leave writeText pending behind a permission prompt, so
+      // don't let a blocked clipboard hold up the share dialog.
+      const write = navigator.clipboard.writeText(text).then(
+        () => true,
+        () => false,
+      );
+      const timedOut = new Promise<boolean>((resolve) => {
+        window.setTimeout(() => resolve(false), CLIPBOARD_TIMEOUT_MS);
+      });
+      if (await Promise.race([write, timedOut])) return true;
+    } catch {
+      // Fall through to the legacy path below.
+    }
+  }
+
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.top = "-1000px";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    const copied = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return copied;
+  } catch {
+    return false;
+  }
+}
+
 export function InviteHelpButton({
   code,
   playerId,
@@ -104,6 +146,20 @@ export function InviteHelpButton({
   disabled?: boolean;
 }) {
   const [pending, setPending] = useState(false);
+  const [inviteUrl, setInviteUrl] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!inviteUrl) return;
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, [inviteUrl]);
+
+  function closeInvite() {
+    setInviteUrl(null);
+    setCopied(false);
+  }
 
   async function handleInvite() {
     if (pending || disabled) return;
@@ -126,16 +182,13 @@ export function InviteHelpButton({
           if (err instanceof DOMException && err.name === "AbortError") {
             return;
           }
-          // Fall through to clipboard copy if share isn't usable in this browser context.
+          // Fall through to copy/manual fallback if share isn't usable here.
         }
       }
 
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(url);
-        onBanner("Invite link copied! Anyone who joins from it gets your board.");
-      } else {
-        onBanner(`Share this link: ${url}`);
-      }
+      const didCopy = await copyToClipboard(url);
+      setCopied(didCopy);
+      setInviteUrl(url);
     } catch (err) {
       onBanner(err instanceof Error ? err.message : "Could not create invite link");
     } finally {
@@ -143,14 +196,78 @@ export function InviteHelpButton({
     }
   }
 
+  async function retryCopy() {
+    if (!inviteUrl) return;
+    const didCopy = await copyToClipboard(inviteUrl);
+    setCopied(didCopy);
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }
+
   return (
-    <button
-      type="button"
-      onClick={handleInvite}
-      disabled={pending || disabled}
-      className="rounded-full border border-foreground/20 px-4 py-1.5 text-sm font-medium text-foreground transition-colors hover:border-foreground/40 disabled:opacity-50"
-    >
-      {pending ? "Creating link…" : "Invite help"}
-    </button>
+    <>
+      <button
+        type="button"
+        onClick={handleInvite}
+        disabled={pending || disabled}
+        className="rounded-full border border-foreground/20 px-4 py-1.5 text-sm font-medium text-foreground transition-colors hover:border-foreground/40 disabled:opacity-50"
+      >
+        {pending ? "Creating link…" : "Invite help"}
+      </button>
+
+      {inviteUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
+          onClick={closeInvite}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="invite-link-title"
+            className="w-full max-w-sm space-y-3 rounded-xl border border-foreground/15 bg-background p-4 text-foreground shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div>
+              <h2 id="invite-link-title" className="text-sm font-semibold">
+                Invite link ready
+              </h2>
+              <p className="mt-1 text-xs text-foreground/60">
+                Anyone who opens this link starts from your board and joins this round.
+              </p>
+            </div>
+            <input
+              ref={inputRef}
+              readOnly
+              value={inviteUrl}
+              onFocus={(e) => e.currentTarget.select()}
+              className="w-full rounded-md border border-foreground/15 bg-foreground/5 px-2 py-1.5 font-mono text-xs text-foreground outline-none"
+            />
+            <p
+              className={`text-xs ${copied ? "text-emerald-600" : "text-amber-600"}`}
+            >
+              {copied
+                ? "Link copied to clipboard."
+                : "Automatic copy is blocked in this browser — select the link above and copy it manually."}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={retryCopy}
+                className="rounded-md border border-foreground/20 px-3 py-1.5 text-xs font-medium text-foreground"
+              >
+                Copy link
+              </button>
+              <button
+                type="button"
+                onClick={closeInvite}
+                className="rounded-md bg-foreground px-3 py-1.5 text-xs font-medium text-background"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
